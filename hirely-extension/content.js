@@ -1065,7 +1065,11 @@ if (typeof window !== 'undefined') { window.HirelyEngine = HirelyEngine; window.
     const validCompany = () => companyGen === hirelyScrapeGen && canonicalUrl(location.href) === companyUrl && panel.classList.contains('open');
     const url=window.location.href;
     const slug=(url.match(/linkedin\.com\/company\/([^/?#]+)/)||[])[1]?.replace(/-\d+$/,"")||"";
-    const name=titleCase(document.querySelector("h1")?.innerText?.trim()||slug);
+    // LinkedIn does not always expose the company name in the first h1, so
+    // fall back to the tab title and then to the URL slug with spaces.
+    const heading=Array.from(document.querySelectorAll("h1")).map(h=>h.innerText?.trim()).find(Boolean);
+    const pageTitle=(document.title||"").replace(/^\(\d+\+?\)\s*/,"").split(/\s*[:|]\s*/)[0].trim();
+    const name=titleCase(heading||(/^linkedin$/i.test(pageTitle)?"":pageTitle)||slug.replace(/-/g," "));
 
     function buildPanel(body) {
       if (!validCompany()) return;
