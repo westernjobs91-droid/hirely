@@ -1083,7 +1083,6 @@ if (typeof window !== 'undefined') { window.HirelyEngine = HirelyEngine; window.
     if(!res.info){await new Promise(r=>setTimeout(r,1000));res=await sendMsg({type:"HIRELY_ENRICH_COMPANY",companyName:name,linkedinSlug:slug});}
     if (!validCompany()) return;
     const info=res.info||null;
-    const people=res.people||[];
     const rows=[
       info?.location?["Location",titleCase(info.location)]:null,
       info?.industry?["Industry",titleCase(info.industry)]:null,
@@ -1098,27 +1097,44 @@ if (typeof window !== 'undefined') { window.HirelyEngine = HirelyEngine; window.
       (info?.industry?'<div style="font-size:11px;color:#64748B;">'+escapeHtml(titleCase(info.industry))+"</div>":"")+"</div></div>"+
       (rows.length?'<div style="background:#F8FAFC;border:1px solid #E2E8F0;border-radius:8px;padding:8px 12px;margin-bottom:12px;">'+
         rows.map(([lbl,val])=>'<div style="display:flex;gap:8px;padding:2px 0;"><span style="font-size:11px;color:#94A3B8;width:60px;flex-shrink:0;">'+lbl+'</span><span style="font-size:11.5px;color:#334155;font-weight:500;">'+escapeHtml(val)+"</span></div>").join("")+"</div>":"")+
-      (people.length
-        ?'<div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:8px;">Decision Makers</div>'+
-          people.map((p,i)=>'<div style="border:1px solid #E2E8F0;border-radius:8px;padding:9px 10px;margin-bottom:8px;">'+
-            '<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;">'+
-            '<div><div style="font-size:12px;font-weight:700;color:#0F172A;">'+escapeHtml([p.first_name,p.last_name].filter(Boolean).join(" ")||"Unknown")+"</div>"+
-            '<div style="font-size:10.5px;color:#64748B;">'+escapeHtml(p.position||"")+"</div></div>"+
-            '<button class="hirely-btn" style="width:auto;padding:4px 10px;font-size:10px;" data-index="'+i+'">Save</button></div></div>').join("")
-        :'<button class="hirely-btn" id="hfdm">Find Decision Makers</button>')
+      '<div id="hpeople"><button class="hirely-btn" id="hfdm">Find HR contacts &middot; 1 credit</button><div id="hfdmmsg" style="font-size:11px;color:#64748B;margin-top:8px;"></div></div>'
     );
 
-    panel.querySelectorAll("[data-index]").forEach(btn=>{
-      btn.addEventListener("click",async()=>{
-        const p=people[parseInt(btn.dataset.index)];if(!p) return;
-        btn.textContent="Saving...";btn.disabled=true;
-        const r=await sendMsg({type:"HIRELY_SAVE_CONTACT",payload:{firstName:p.first_name||"",lastName:p.last_name||"",headline:p.position||"",company:info?.name||name,email:null,url:p.linkedin||""}});
-        btn.textContent=(r.ok||r.error==="ALREADY_EXISTS")?"Saved &#10003;":"Error";
-        if(!(r.ok||r.error==="ALREADY_EXISTS")) btn.disabled=false;
+    const STATUS={valid:"Mailbox verified",accept_all:"Catch-all",invalid:"Invalid"};
+    function showPeople(list) {
+      const box=panel.querySelector("#hpeople");
+      if(!box) return;
+      box.innerHTML='<div style="font-size:10px;font-weight:700;color:#94A3B8;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:8px;">HR contacts ('+list.length+")</div>"+
+        list.map((p,i)=>'<div style="border:1px solid #E2E8F0;border-radius:8px;padding:9px 10px;margin-bottom:8px;">'+
+          '<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;">'+
+          '<div style="min-width:0;"><div style="font-size:12px;font-weight:700;color:#0F172A;">'+escapeHtml([p.first_name,p.last_name].filter(Boolean).join(" ")||"Name not listed")+"</div>"+
+          '<div style="font-size:10.5px;color:#64748B;">'+escapeHtml(p.position||"")+"</div>"+
+          '<div style="font-size:11px;color:#334155;overflow-wrap:anywhere;">'+escapeHtml(p.email||"")+"</div>"+
+          '<div style="font-size:10px;color:#94A3B8;">'+(STATUS[p.email_status]||"Not verified")+(p.source_url?' &middot; <a href="'+escapeAttr(p.source_url)+'" target="_blank" rel="noopener noreferrer">Where it is published</a>':"")+"</div></div>"+
+          (p.first_name?'<button class="hirely-btn" style="width:auto;padding:4px 10px;font-size:10px;" data-index="'+i+'">Save</button>':"")+"</div></div>").join("");
+      box.querySelectorAll("[data-index]").forEach(btn=>{
+        btn.addEventListener("click",async()=>{
+          const p=list[parseInt(btn.dataset.index)];if(!p) return;
+          btn.textContent="Saving...";btn.disabled=true;
+          const evidence="Hunter company search ("+(STATUS[p.email_status]||"not verified")+")."+(p.source_url?" Published at "+p.source_url:" No public page listed.");
+          const r=await sendMsg({type:"HIRELY_SAVE_CONTACT",payload:{firstName:p.first_name,lastName:p.last_name||"",headline:p.position||"",company:info?.name||name,email:p.email,emailEvidence:evidence,source:"company_search",url:p.linkedin||""}},15000);
+          const saved=r.ok||r.error==="ALREADY_EXISTS";
+          btn.textContent=r.ok?"Saved":r.error==="ALREADY_EXISTS"?"Already saved":r.error==="CONTACT_IN_TRASH"?"In Trash":"Try again";
+          if(!saved && r.error!=="CONTACT_IN_TRASH") btn.disabled=false;
+        });
       });
-    });
+    }
+
     const fdm=panel.querySelector("#hfdm");
-    if(fdm) fdm.addEventListener("click",async()=>{fdm.textContent="Searching...";fdm.disabled=true;await sendMsg({type:"HIRELY_HUNTER_SEARCH",domain:info?.domain||""});});
+    if(fdm) fdm.addEventListener("click",async()=>{
+      const label=fdm.innerHTML,note=panel.querySelector("#hfdmmsg");
+      fdm.textContent="Searching...";fdm.disabled=true;note.textContent="";
+      const r=await sendMsg({type:"HIRELY_HUNTER_SEARCH",domain:info?.domain||"",company:info?.name||name,allowPaid:true},25000);
+      if(!validCompany()) return;
+      if(r.people?.length){showPeople(r.people);return;}
+      note.textContent=r.error==="NOT_LOGGED_IN"?"Please sign in again.":r.message||"Search failed. Please try again.";
+      fdm.innerHTML=label;fdm.disabled=false;
+    });
   }
 
   const PROFILE_RE=/linkedin\.com\/in\/[^/?#]+/;

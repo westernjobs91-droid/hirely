@@ -112,7 +112,10 @@ async function saveContact(payload) {
   session = await refreshIfNeeded(session);
   if (!session) throw new Error("NOT_LOGGED_IN");
 
-  const existing = await findExisting(session, payload.url);
+  // Contacts from a company search may have no LinkedIn URL. An empty URL must
+  // not match other saved contacts, so those are checked by email instead.
+  const byUrl = payload.url ? await findExisting(session, payload.url) : null;
+  const existing = byUrl || (payload.source === 'company_search' ? await findExistingByEmail(session, payload.email) : null);
   if (existing) {
     const err = new Error(existing.deleted_at ? "CONTACT_IN_TRASH" : "ALREADY_EXISTS");
     err.contact = existing;
@@ -125,12 +128,12 @@ async function saveContact(payload) {
     last_name: payload.lastName,
     email: payload.email || null,
     email_status: payload.emailStatus === 'predicted' ? 'predicted' : 'unverified',
-    email_source: payload.emailStatus === 'predicted' ? 'company_pattern' : 'extension',
+    email_source: payload.emailStatus === 'predicted' ? 'company_pattern' : payload.source === 'company_search' ? 'hunter_domain_search' : 'extension',
     email_evidence: payload.emailEvidence || '',
     phone: null,
     company: payload.company || null,
     job_title: payload.headline || null,
-    linkedin_url: payload.url,
+    linkedin_url: payload.url || null,
     avatar_color: pickColor(payload.firstName),
     photo_url: /^https:\/\//i.test(payload.photo || "") ? payload.photo : null,
     status: "active",
@@ -290,10 +293,10 @@ async function enrichCompany(companyName, linkedinSlug) {
   }
 }
 
-async function hunterDomainSearch(domain) {
-  if (!domain) return [];
-  const session = await getSession();
-  if (!session) return [];
+async function findHrContacts(domain, company, allowPaid = false) {
+  if (allowPaid !== true) return { ok: false, people: [], message: 'Confirm a 1-credit search to continue.' };
+  const session = await refreshIfNeeded(await getSession());
+  if (!session) throw new Error('NOT_LOGGED_IN');
   try {
     const res = await fetch(`${HIRELY_CONFIG.API_BASE}/api/extension/hunter-search`, {
       method: 'POST',
@@ -301,14 +304,14 @@ async function hunterDomainSearch(domain) {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${session.access_token}`
       },
-      body: JSON.stringify({ domain })
+      body: JSON.stringify({ domain, company, allowPaid: true })
     });
-    if (!res.ok) return [];
-    const data = await res.json();
-    return data.people || [];
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return { ok: false, people: [], message: data.error || 'Contact search failed.' };
+    return { ok: true, people: data.people || [], message: data.message || '' };
   } catch(e) {
     console.log('[Hirely BG] hunter-search error:', e.message);
-    return [];
+    return { ok: false, people: [], message: 'Contact search failed.' };
   }
 }
 
@@ -375,8 +378,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         const contact = await checkContact(msg.url);
         sendResponse({ ok: true, contact });
       } else if (msg.type === "HIRELY_HUNTER_SEARCH") {
-        const people = await hunterDomainSearch(msg.domain);
-        sendResponse({ ok: true, people });
+        sendResponse(await findHrContacts(msg.domain, msg.company, msg.allowPaid));
       } else if (msg.type === "HIRELY_ENRICH_PROFILE") {
         const result = await enrichProfile(msg.linkedinUrl);
         sendResponse(result);
